@@ -30,8 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -187,33 +189,40 @@ fun SyntheticVisualizer(isPlaying: Boolean, color: Color, modifier: Modifier = M
 
 @Composable
 fun ReactiveVisualizer(style: VizStyle, sessionId: Int, color: Color, modifier: Modifier = Modifier) {
-    var bars by remember { mutableStateOf(FloatArray(BAR_COUNT)) }
-    var peaks by remember { mutableStateOf(FloatArray(BAR_COUNT)) }
-    var waveform by remember { mutableStateOf(FloatArray(0)) }
-    var phase by remember { mutableStateOf(0f) }
+    val latestStyle by rememberUpdatedState(style)
+    val barsBuf = remember { FloatArray(BAR_COUNT) }
+    val peaksBuf = remember { FloatArray(BAR_COUNT) }
+    val waveHolder = remember { arrayOf(FloatArray(0)) }
+    val phaseHolder = remember { floatArrayOf(0f) }
+    var frameTick by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
 
     val tap = (LocalContext.current.applicationContext as RadioApp).container.audioTap
     DisposableEffect(sessionId) {
         if (sessionId <= 0) return@DisposableEffect onDispose {}
-        val smoothed = FloatArray(BAR_COUNT)
-        val peakHold = FloatArray(BAR_COUNT)
         val consumer = object : AudioTapHub.Consumer {
             override fun onWaveform(w: ByteArray) {
-                waveform = FloatArray(w.size) { ((w[it].toInt() and 0xFF) - 128) / 128f }
+                if (latestStyle != VizStyle.SCOPE) return
+                var buf = waveHolder[0]
+                if (buf.size != w.size) {
+                    buf = FloatArray(w.size)
+                    waveHolder[0] = buf
+                }
+                for (i in w.indices) {
+                    buf[i] = ((w[i].toInt() and 0xFF) - 128) / 128f
+                }
+                frameTick++
             }
 
             override fun onFft(fft: ByteArray) {
+                if (latestStyle == VizStyle.SCOPE) return
                 val next = fftToBars(fft)
                 for (i in next.indices) {
-                    smoothed[i] = smoothed[i] * 0.5f + next[i] * 0.5f
-                    // Peak caps fall slowly under gravity so they
-                    // float visibly above the bars on every dip.
-                    peakHold[i] = maxOf(peakHold[i] - 0.010f, smoothed[i])
+                    barsBuf[i] = barsBuf[i] * 0.5f + next[i] * 0.5f
+                    peaksBuf[i] = maxOf(peaksBuf[i] - 0.010f, barsBuf[i])
                 }
-                bars = smoothed.copyOf()
-                peaks = peakHold.copyOf()
-                phase += 0.05f // drives FRACTAL rotation (~capture rate)
+                phaseHolder[0] += 0.05f // drives FRACTAL rotation (~capture rate)
+                frameTick++
             }
         }
         failed = !tap.acquire(sessionId, consumer)
@@ -223,12 +232,15 @@ fun ReactiveVisualizer(style: VizStyle, sessionId: Int, color: Color, modifier: 
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxWidth().height(VISUALIZER_HEIGHT)) {
             if (size.minDimension <= 0f) return@Canvas
+            // Read inside draw phase only — avoids 40 Hz Compose recomposition.
+            val tick = frameTick
+            if (tick < 0) return@Canvas
             when (style) {
-                VizStyle.PEAKS -> { drawBars(bars, color); drawPeakCaps(peaks, PEAK_CAP_COLOR) }
-                VizStyle.MIRROR -> drawMirror(bars, color)
-                VizStyle.SCOPE -> drawScope(waveform, color)
-                VizStyle.FRACTAL -> drawFractal(bars, phase)
-                else -> drawBars(bars, color)
+                VizStyle.PEAKS -> { drawBars(barsBuf, color); drawPeakCaps(peaksBuf, PEAK_CAP_COLOR) }
+                VizStyle.MIRROR -> drawMirror(barsBuf, color)
+                VizStyle.SCOPE -> drawScope(waveHolder[0], color)
+                VizStyle.FRACTAL -> drawFractal(barsBuf, phaseHolder[0])
+                else -> drawBars(barsBuf, color)
             }
         }
         when {

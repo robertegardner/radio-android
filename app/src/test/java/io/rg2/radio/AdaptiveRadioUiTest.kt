@@ -4,7 +4,10 @@ import android.app.Application
 import android.graphics.Rect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -187,6 +190,9 @@ class AdaptiveRadioUiTest {
     @Config(qualifiers = "w860dp-h800dp")
     fun scannerFilterDialogRendersTalkgroupsAndToggles() {
         var toggledTg: Int? = null
+        val tgs = (101..120).map { id ->
+            P25FilterTalkgroup(id, if (id == 101) "Cape PD" else "TG $id", calls24h = 4, state = "play")
+        }
         rule.setContent {
             RadioTheme {
                 ScannerScreen(
@@ -194,7 +200,7 @@ class AdaptiveRadioUiTest {
                         filterState = P25FilterState(
                             default = "play",
                             tg = mapOf("101" to "play"),
-                            talkgroups = listOf(P25FilterTalkgroup(101, "Cape PD", calls24h = 4, state = "play")),
+                            talkgroups = tgs,
                         ),
                     ),
                     r2State = Polled(R2State(mode = "p25")),
@@ -220,5 +226,24 @@ class AdaptiveRadioUiTest {
         }
         rule.onNodeWithText("Cape PD").performClick()
         assertEquals(101, toggledTg)
+        rule.onNodeWithText("Done").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w860dp-h800dp")
+    fun adaptiveScaffoldProvidesOnBackgroundContentColor() {
+        var contentColor: Color? = null
+        var expectedColor: Color? = null
+        rule.setContent {
+            RadioTheme {
+                expectedColor = MaterialTheme.colorScheme.onBackground
+                AdaptiveScaffold(selectedTab = AppTab.SCANNER, onSelectTab = {}) { mod ->
+                    contentColor = LocalContentColor.current
+                    Box(mod)
+                }
+            }
+        }
+        assertEquals(expectedColor, contentColor)
+        assertTrue("Content color must not default to black", contentColor != Color.Black)
     }
 }

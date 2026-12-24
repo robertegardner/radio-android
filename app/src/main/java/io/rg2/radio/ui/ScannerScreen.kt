@@ -507,6 +507,7 @@ private fun TalkgroupFilterDialog(
             }
             Column(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
