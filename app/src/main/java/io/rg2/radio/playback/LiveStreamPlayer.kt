@@ -1,7 +1,9 @@
 package io.rg2.radio.playback
 
+import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 
 /**
  * Makes pause/resume behave correctly for a continuous live stream.
@@ -15,6 +17,7 @@ import androidx.media3.common.Player
  * Wrapping at the player level (rather than handling it in the UI) means the
  * lock-screen and notification transport controls get the same behavior.
  */
+@OptIn(UnstableApi::class)
 class LiveStreamPlayer(wrapped: Player) : ForwardingPlayer(wrapped) {
 
     override fun play() {

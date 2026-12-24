@@ -30,8 +30,8 @@ android {
         applicationId = "io.rg2.radio"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         buildConfigField("String", "GIT_SHA", "\"${gitRevision()}\"")
 
         // libprojectM (MILKDROP visualizer). arm64 covers every real device;
@@ -79,6 +79,9 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -87,32 +90,47 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.window)
+    implementation(libs.androidx.graphics.path)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
-    // Shared data/networking layer (DTOs, radio + scanner clients, settings,
-    // repositories) — also consumed by :wear. Exposes OkHttp / serialization /
-    // coroutines transitively via `api`.
+    // Required for Antigravity CPU and memory recording during app_debug sessions
+    val antigravityBridgeAar = file("/home/droid/.local/lib/antigravity/antigravity-bridge.aar")
+    if (antigravityBridgeAar.exists()) {
+        debugImplementation(files(antigravityBridgeAar))
+    }
+
+    // Shared data/networking layer (DTOs, radio + scanner + weather clients,
+    // settings, repositories) — also consumed by :wear.
     implementation(project(":core"))
 
-    // Networking — OkHttp + kotlinx.serialization (house style: minimal deps,
-    // no Retrofit). See docs/api.md for the schemas these model.
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
-    // Media3: ExoPlayer for the Icecast MP3 stream + MediaLibraryService for
-    // the media session (lock-screen/notification transport) and the Android
-    // Auto browse tree.
+    // Media3: ExoPlayer for Icecast streams + MediaLibraryService for
+    // media session and Android Auto browse tree.
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
     implementation(libs.media3.datasource.okhttp)
 
     // Album-art image loading (remote cover art from the iTunes Search API).
     implementation(libs.coil.compose)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.conscrypt.openjdk.uber)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
 }

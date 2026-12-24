@@ -52,9 +52,13 @@ class DuckController(
         detach(restoreVolume = false) // player is being torn down anyway
     }
 
-    private fun isRadioItem(): Boolean =
-        player.currentMediaItem?.mediaId
-            ?.startsWith(io.rg2.radio.playback.PlaybackService.SCANNER_PREFIX) != true
+    private fun isRadioItem(): Boolean {
+        val id = player.currentMediaItem?.mediaId ?: return true
+        return !id.startsWith(io.rg2.radio.playback.PlaybackService.SCANNER_PREFIX) &&
+            !id.startsWith(io.rg2.radio.playback.PlaybackService.ARCHIVE_PREFIX) &&
+            id != io.rg2.radio.playback.PlaybackService.WX_ID &&
+            id != io.rg2.radio.playback.PlaybackService.LIVE_DUCK_ID
+    }
 
     private fun refresh() {
         val want = container.duckEnabled.value &&
