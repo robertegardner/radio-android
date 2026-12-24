@@ -169,6 +169,7 @@ fun SyntheticVisualizer(isPlaying: Boolean, color: Color, modifier: Modifier = M
     val amp by animateFloatAsState(if (isPlaying) 1f else 0.04f, tween(500), label = "amp")
 
     Canvas(modifier) {
+        if (size.minDimension <= 0f) return@Canvas
         val values = FloatArray(BAR_COUNT) { i ->
             val f = i.toFloat() / BAR_COUNT
             val arch = sin(PI * f)
@@ -221,6 +222,7 @@ fun ReactiveVisualizer(style: VizStyle, sessionId: Int, color: Color, modifier: 
 
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxWidth().height(VISUALIZER_HEIGHT)) {
+            if (size.minDimension <= 0f) return@Canvas
             when (style) {
                 VizStyle.PEAKS -> { drawBars(bars, color); drawPeakCaps(peaks, PEAK_CAP_COLOR) }
                 VizStyle.MIRROR -> drawMirror(bars, color)

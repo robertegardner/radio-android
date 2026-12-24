@@ -60,6 +60,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import io.rg2.radio.BuildConfig
+import io.rg2.radio.DuckMode
 import io.rg2.radio.RadioApp
 import io.rg2.radio.audio.DuckState
 import io.rg2.radio.audio.DuckStatus
@@ -68,9 +69,15 @@ import io.rg2.radio.data.Antennas
 import io.rg2.radio.data.Band
 import io.rg2.radio.data.Favorite
 import io.rg2.radio.data.Favorites
+import io.rg2.radio.data.FmModeState
 import io.rg2.radio.data.NowPlaying
 import io.rg2.radio.data.Station
 import io.rg2.radio.data.Stations
+import io.rg2.radio.data.StreamUrls
+import io.rg2.radio.data.WxAlertState
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.graphics.Color
+import androidx.core.net.toUri
 import io.rg2.radio.data.toFavorite
 import io.rg2.radio.data.trackArtist
 import io.rg2.radio.data.trackTitle
@@ -91,19 +98,31 @@ import kotlin.math.abs
 @Composable
 fun NowPlayingRoute(
     modifier: Modifier = Modifier,
-    viewModel: NowPlayingViewModel = viewModel(),
+    posture: FoldingPosture = FoldingPosture.FLAT,
+    onOpenWeather: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val app = context.applicationContext as RadioApp
+    val container = app.container
+    val viewModel: NowPlayingViewModel = viewModel(factory = NowPlayingViewModel.factory(app))
+
     val controller = rememberMediaController()
     val nowPlaying by viewModel.nowPlaying.collectAsStateWithLifecycle()
     val artworkUrl by viewModel.artworkUrl.collectAsStateWithLifecycle()
     val stations by viewModel.stations.collectAsStateWithLifecycle()
     val bitrate by viewModel.bitrate.collectAsStateWithLifecycle()
+    val wxAlert by viewModel.wxAlert.collectAsStateWithLifecycle()
+    val fmMode by viewModel.fmMode.collectAsStateWithLifecycle()
+    val fmModeBusy by viewModel.fmModeBusy.collectAsStateWithLifecycle()
 
-    val context = LocalContext.current
-    val container = (context.applicationContext as RadioApp).container
     val audioSessionId by container.audioSession.collectAsStateWithLifecycle()
+    val duckMode by container.duckMode.collectAsStateWithLifecycle()
     val duckEnabled by container.duckEnabled.collectAsStateWithLifecycle()
     val duckStatus by container.duckStatus.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshStackAndFmMode()
+    }
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -126,10 +145,9 @@ fun NowPlayingRoute(
         fun sync() {
             isPlaying = c.isPlaying
             isBuffering = c.playbackState == Player.STATE_BUFFERING
-            // The one shared player also plays scanner streams; the tuner
-            // panel's L/R meters must not animate to scanner audio.
-            isRadioSource =
-                c.currentMediaItem?.mediaId?.startsWith(PlaybackService.SCANNER_PREFIX) != true
+            val id = c.currentMediaItem?.mediaId
+            isRadioSource = id?.startsWith(PlaybackService.SCANNER_PREFIX) != true &&
+                id?.startsWith(PlaybackService.ARCHIVE_PREFIX) != true
         }
         sync()
         val listener = object : Player.Listener {
@@ -145,8 +163,27 @@ fun NowPlayingRoute(
         authHint?.let {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp))
         }
+        wxAlert?.active?.let { active ->
+            Surface(
+                color = SignalBad,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .adaptiveInteractive()
+                    .clickable { onOpenWeather() },
+            ) {
+                Text(
+                    text = "WX ALERT · ${active.event} — tap for NOAA",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
+        }
         NowPlayingScreen(
             modifier = Modifier.weight(1f),
+            posture = posture,
             state = nowPlaying,
             isPlaying = isPlaying,
             isBuffering = isBuffering,
@@ -161,9 +198,50 @@ fun NowPlayingRoute(
             vizStyle = vizStyle,
             onVizStyleChange = { vizStyleName = it.name },
             audioSessionId = audioSessionId,
+            duckMode = duckMode,
             duckEnabled = duckEnabled,
             duckStatus = duckStatus,
+            onSelectDuckMode = { mode ->
+                val wasServer = duckMode == DuckMode.SERVER_STEREO
+                container.setDuckMode(mode)
+                val nowServer = mode == DuckMode.SERVER_STEREO
+                if (wasServer != nowServer && controller != null && isRadioSource) {
+                    val mediaId = if (nowServer) PlaybackService.LIVE_DUCK_ID else Favorites.LIVE_ID
+                    val item = MediaItem.Builder()
+                        .setMediaId(mediaId)
+                        .setRequestMetadata(
+                            MediaItem.RequestMetadata.Builder()
+                                .setMediaUri(StreamUrls.fm(container.settings.streamBaseUrl, nowServer).toUri())
+                                .build(),
+                        )
+                        .build()
+                    controller.setMediaItem(item)
+                    controller.prepare()
+                    controller.play()
+                }
+            },
             onToggleDuck = { container.setDuckEnabled(it) },
+            fmMode = fmMode,
+            fmModeBusy = fmModeBusy,
+            onToggleFmMode = {
+                val target = if (fmMode?.mode == "multi") "single" else "multi"
+                viewModel.setFmMode(target)
+            },
+            onSelectMultiStation = { mount, label ->
+                val c = controller ?: return@NowPlayingScreen
+                val item = MediaItem.Builder()
+                    .setMediaId(PlaybackService.MULTI_PREFIX + mount)
+                    .setMediaMetadata(
+                        androidx.media3.common.MediaMetadata.Builder()
+                            .setTitle(label.ifBlank { mount })
+                            .setStation(label.ifBlank { mount })
+                            .build(),
+                    )
+                    .build()
+                c.setMediaItem(item)
+                c.prepare()
+                c.play()
+            },
             onSetStereo = viewModel::setStereo,
             onSetAntenna = viewModel::setAntenna,
             onSetBitrate = viewModel::setBitrate,
@@ -171,8 +249,8 @@ fun NowPlayingRoute(
                 val c = controller ?: return@NowPlayingScreen
                 when {
                     c.currentMediaItem == null -> {
-                        // Cold start: play whatever's currently tuned, no retune.
-                        c.setMediaItem(MediaItem.Builder().setMediaId(Favorites.LIVE_ID).build())
+                        val id = if (duckMode == DuckMode.SERVER_STEREO) PlaybackService.LIVE_DUCK_ID else Favorites.LIVE_ID
+                        c.setMediaItem(MediaItem.Builder().setMediaId(id).build())
                         c.prepare()
                         c.play()
                     }
@@ -196,6 +274,7 @@ fun NowPlayingRoute(
 
 @Composable
 private fun NowPlayingScreen(
+    posture: FoldingPosture,
     state: Polled<NowPlaying>,
     isPlaying: Boolean,
     isBuffering: Boolean,
@@ -210,9 +289,15 @@ private fun NowPlayingScreen(
     vizStyle: VizStyle,
     onVizStyleChange: (VizStyle) -> Unit,
     audioSessionId: Int,
+    duckMode: DuckMode,
     duckEnabled: Boolean,
     duckStatus: DuckStatus,
+    onSelectDuckMode: (DuckMode) -> Unit,
     onToggleDuck: (Boolean) -> Unit,
+    fmMode: FmModeState?,
+    fmModeBusy: Boolean,
+    onToggleFmMode: () -> Unit,
+    onSelectMultiStation: (String, String) -> Unit,
     onSetStereo: (Boolean) -> Unit,
     onSetAntenna: (String) -> Unit,
     onSetBitrate: (String) -> Unit,
@@ -221,55 +306,147 @@ private fun NowPlayingScreen(
     modifier: Modifier = Modifier,
 ) {
     val np = state.data
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        StatusHeader(state)
-        TunerDisplay(np, artworkUrl, stereoLevels, metersActive)
-        RfControls(
-            np = np,
-            bitrate = bitrate,
-            onSetStereo = onSetStereo,
-            onSetAntenna = onSetAntenna,
-            onSetBitrate = onSetBitrate,
-        )
-        TrackIdTile(np)
-        ProgramPane(
-            np = np,
-            captionsOn = captionsOn,
-            onToggleCaptions = onToggleCaptions,
-            vizStyle = vizStyle,
-            onVizStyleChange = onVizStyleChange,
-            isPlaying = isPlaying,
-            audioSessionId = audioSessionId,
-            duckEnabled = duckEnabled,
-            duckStatus = duckStatus,
-            onToggleDuck = onToggleDuck,
-        )
-        TransportButton(
-            isPlaying = isPlaying,
-            isBuffering = isBuffering,
-            enabled = enabled,
-            onClick = onPlayPause,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
-        PresetsSection(
-            activeFavorite = np.activeFavorite(),
-            enabled = enabled,
-            onSelect = onSelectFavorite,
-        )
-        StationsSection(
-            stations = stations,
-            np = np,
-            enabled = enabled,
-            onSelect = onSelectFavorite,
-        )
-    }
+    AdaptiveTwoPane(
+        modifier = modifier.background(MaterialTheme.colorScheme.background),
+        posture = posture,
+        primaryPane = { paneMod ->
+            val scroll = rememberScrollState()
+            Box(paneMod) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scroll)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    StatusHeader(state)
+                    TunerDisplay(np, artworkUrl, stereoLevels, metersActive)
+                    RfControls(
+                        np = np,
+                        bitrate = bitrate,
+                        onSetStereo = onSetStereo,
+                        onSetAntenna = onSetAntenna,
+                        onSetBitrate = onSetBitrate,
+                    )
+                    // Duck mode selector: Off · Server stereo (/fm-duck.mp3) · Local FFT
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "TALK DUCKING",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            letterSpacing = 2.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DuckMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = duckMode == mode,
+                                    onClick = { onSelectDuckMode(mode) },
+                                    label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.adaptiveInteractive(),
+                                )
+                            }
+                        }
+                    }
+                    TrackIdTile(np)
+                    ProgramPane(
+                        np = np,
+                        captionsOn = captionsOn,
+                        onToggleCaptions = onToggleCaptions,
+                        vizStyle = vizStyle,
+                        onVizStyleChange = onVizStyleChange,
+                        isPlaying = isPlaying,
+                        audioSessionId = audioSessionId,
+                        duckEnabled = duckEnabled,
+                        duckStatus = duckStatus,
+                        onToggleDuck = onToggleDuck,
+                    )
+                    TransportButton(
+                        isPlaying = isPlaying,
+                        isBuffering = isBuffering,
+                        enabled = enabled,
+                        onClick = onPlayPause,
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                }
+                VerticalScrollIndicator(scroll, Modifier.align(Alignment.CenterEnd))
+            }
+        },
+        secondaryPane = { paneMod ->
+            val scroll = rememberScrollState()
+            Box(paneMod) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scroll)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    fmMode?.let { fm ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "FM MODE · ${fm.mode.uppercase()}",
+                                    color = Amber,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                FilterChip(
+                                    selected = fm.mode == "multi",
+                                    onClick = onToggleFmMode,
+                                    enabled = !fmModeBusy,
+                                    label = {
+                                        Text(
+                                            if (fm.mode == "multi") "Switch to Single" else "Switch to Multi-FM",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    },
+                                    modifier = Modifier.adaptiveInteractive(),
+                                )
+                                if (fm.mode == "multi" && fm.stations.isNotEmpty()) {
+                                    fm.stations.forEach { st ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .adaptiveInteractive()
+                                                .clickable(enabled = enabled) {
+                                                    onSelectMultiStation(st.mount, st.label)
+                                                },
+                                        ) {
+                                            Text(
+                                                text = "${st.label.ifBlank { st.freq }} · ${st.mount}",
+                                                modifier = Modifier.padding(12.dp),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PresetsSection(
+                        activeFavorite = np.activeFavorite(),
+                        enabled = enabled,
+                        onSelect = onSelectFavorite,
+                    )
+                    StationsSection(
+                        stations = stations,
+                        np = np,
+                        enabled = enabled,
+                        onSelect = onSelectFavorite,
+                    )
+                }
+                VerticalScrollIndicator(scroll, Modifier.align(Alignment.CenterEnd))
+            }
+        },
+    )
 }
 
 @Composable

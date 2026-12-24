@@ -1,6 +1,5 @@
 package io.rg2.radio.ui
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,21 +8,30 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -36,79 +44,75 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import io.rg2.radio.BuildConfig
-import io.rg2.radio.data.AviationPreset
-import io.rg2.radio.data.MoswinCategory
-import io.rg2.radio.data.ScannerCall
+import io.rg2.radio.RadioApp
+import io.rg2.radio.data.AtcPreset
+import io.rg2.radio.data.EmsFeed
+import io.rg2.radio.data.P25ArchiveCall
+import io.rg2.radio.data.P25FilterState
+import io.rg2.radio.data.R2State
 import io.rg2.radio.data.ScannerCatalog
 import io.rg2.radio.data.ScannerSource
-import io.rg2.radio.data.ScannerStatus
 import io.rg2.radio.ui.theme.Amber
 import io.rg2.radio.ui.theme.SignalBad
 import io.rg2.radio.ui.theme.SignalGood
 import io.rg2.radio.ui.theme.SignalWarn
 import kotlinx.coroutines.delay
 
-// Source accents (match the web /listen page): MOSWIN green, aviation amber.
 private val MoswinGreen = Color(0xFF6DF09B)
-private val ScannerBlue = Color(0xFF7AA2F7)
-
-// ---------------------------------------------------------------------------
-// Route: connects the shared MediaController + ViewModel to the screen.
-// ---------------------------------------------------------------------------
 
 @Composable
 fun ScannerRoute(
     modifier: Modifier = Modifier,
-    viewModel: ScannerViewModel = viewModel(),
+    posture: FoldingPosture = FoldingPosture.FLAT,
+    onTextFocusChanged: (Boolean) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val app = context.applicationContext as RadioApp
+    val vm: ScannerViewModel = viewModel(factory = ScannerViewModel.factory(app))
     val controller = rememberMediaController()
-    val ui by viewModel.ui.collectAsStateWithLifecycle()
-    val status by viewModel.status.collectAsStateWithLifecycle()
-    val calls by viewModel.calls.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val r2State by vm.r2State.collectAsStateWithLifecycle()
 
     var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(false) }
+    var showFilterDialog by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(controller) {
         val c = controller ?: return@DisposableEffect onDispose {}
-        fun sync() {
-            isPlaying = c.isPlaying
-            isBuffering = c.playbackState == Player.STATE_BUFFERING
-        }
+        fun sync() { isPlaying = c.isPlaying }
         sync()
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) = sync()
-            override fun onPlaybackStateChanged(state: Int) = sync()
         }
         c.addListener(listener)
         onDispose { c.removeListener(listener) }
     }
 
-    // Route the ViewModel's playback intents into the shared media session.
     LaunchedEffect(controller) {
         val c = controller ?: return@LaunchedEffect
-        viewModel.playback.collect { cmd ->
+        vm.playback.collect { cmd ->
             when (cmd) {
                 is ScannerPlayback.Play -> {
                     val item = MediaItem.Builder()
                         .setMediaId(cmd.mediaId)
                         .setRequestMetadata(
-                            MediaItem.RequestMetadata.Builder()
-                                .setMediaUri(Uri.parse(cmd.url))
-                                .build(),
+                            MediaItem.RequestMetadata.Builder().setMediaUri(cmd.url.toUri()).build(),
                         )
                         .setMediaMetadata(
                             MediaMetadata.Builder()
@@ -127,39 +131,39 @@ fun ScannerRoute(
         }
     }
 
-    // MOSWIN: poll recent calls while shown. Aviation: sync the persisted squelch
-    // state once so the toggle reflects the backend (default is ON).
-    LaunchedEffect(ui.source) {
-        if (ui.source == ScannerSource.MOSWIN) {
-            while (true) {
-                viewModel.refreshCalls()
-                delay(CALL_REFRESH_MS)
-            }
-        } else {
-            viewModel.refreshSquelchState()
+    LaunchedEffect(Unit) {
+        vm.refreshAll()
+        while (true) {
+            delay(CALL_REFRESH_MS)
+            vm.refreshArchiveCalls()
         }
     }
 
     ScannerScreen(
         modifier = modifier,
+        posture = posture,
         ui = ui,
-        status = status,
-        calls = calls,
+        r2State = r2State,
         isPlaying = isPlaying,
-        isBuffering = isBuffering,
-        enabled = controller != null,
-        onSelectMoswin = viewModel::selectMoswin,
-        onSelectAviation = viewModel::selectAviationSource,
-        onSelectCategory = viewModel::selectCategory,
-        onTunePreset = viewModel::tunePreset,
-        onDirectTune = viewModel::commitDirectTune,
-        onToggleSquelch = viewModel::toggleSquelch,
-        onPlayCall = viewModel::playCall,
+        controlsEnabled = controller != null,
+        showFilterDialog = showFilterDialog,
+        onToggleFilterDialog = { showFilterDialog = it },
+        onSelectEmsFeed = vm::selectEmsFeed,
+        onSelectAviationTab = vm::selectAviationTab,
+        onTuneAtcPreset = vm::tuneAtcPreset,
+        onTuneAtcDirect = vm::tuneAtcDirect,
+        onSetLatch = vm::setLatchMode,
+        onSetFilterDefault = vm::setFilterDefault,
+        onToggleTalkgroup = vm::toggleTalkgroupFilter,
+        onSearchQueryChange = vm::updateSearchQuery,
+        onSearchSubmit = vm::searchArchive,
+        onPlayArchiveCall = vm::playArchiveCall,
+        onRefresh = vm::refreshAll,
+        onTextFocusChanged = onTextFocusChanged,
         onPlayPause = {
             val c = controller ?: return@ScannerScreen
             when {
-                c.currentMediaItem == null ->
-                    if (ui.source == ScannerSource.MOSWIN) viewModel.selectMoswin()
+                c.currentMediaItem == null -> vm.selectEmsFeed(ui.emsFeed)
                 c.isPlaying -> c.pause()
                 else -> c.play()
             }
@@ -167,482 +171,382 @@ fun ScannerRoute(
     )
 }
 
-// ---------------------------------------------------------------------------
-// Stateless screen.
-// ---------------------------------------------------------------------------
-
 @Composable
-private fun ScannerScreen(
+fun ScannerScreen(
     ui: ScannerUiState,
-    status: Polled<ScannerStatus>,
-    calls: List<ScannerCall>,
+    r2State: Polled<R2State>,
     isPlaying: Boolean,
-    isBuffering: Boolean,
-    enabled: Boolean,
-    onSelectMoswin: () -> Unit,
-    onSelectAviation: () -> Unit,
-    onSelectCategory: (MoswinCategory) -> Unit,
-    onTunePreset: (AviationPreset) -> Unit,
-    onDirectTune: (String, Int) -> Unit,
-    onToggleSquelch: () -> Unit,
-    onPlayCall: (ScannerCall) -> Unit,
+    controlsEnabled: Boolean,
+    showFilterDialog: Boolean,
+    onToggleFilterDialog: (Boolean) -> Unit,
+    onSelectEmsFeed: (EmsFeed) -> Unit,
+    onSelectAviationTab: () -> Unit,
+    onTuneAtcPreset: (AtcPreset) -> Unit,
+    onTuneAtcDirect: (String) -> Unit,
+    onSetLatch: (Boolean) -> Unit,
+    onSetFilterDefault: (String) -> Unit,
+    onToggleTalkgroup: (Int) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
+    onPlayArchiveCall: (P25ArchiveCall) -> Unit,
+    onRefresh: () -> Unit,
+    onTextFocusChanged: (Boolean) -> Unit,
     onPlayPause: () -> Unit,
     modifier: Modifier = Modifier,
+    posture: FoldingPosture = FoldingPosture.FLAT,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        ScannerHeader(status)
-        SourceTabs(ui.source, enabled, onSelectMoswin, onSelectAviation)
-        ScannerLcd(ui, status)
+    var directFreq by rememberSaveable { mutableStateOf("") }
 
-        when (ui.source) {
-            ScannerSource.MOSWIN -> MoswinPanel(ui, calls, enabled, onSelectCategory, onPlayCall)
-            ScannerSource.AVIATION -> AviationPanel(ui, enabled, onTunePreset, onDirectTune, onToggleSquelch)
-        }
-
-        TransportButton(
-            isPlaying = isPlaying,
-            isBuffering = isBuffering,
-            enabled = enabled,
-            onClick = onPlayPause,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
+    if (showFilterDialog) {
+        TalkgroupFilterDialog(
+            filter = ui.filterState,
+            onDismiss = { onToggleFilterDialog(false) },
+            onSetDefault = onSetFilterDefault,
+            onToggleTalkgroup = onToggleTalkgroup,
         )
-
-        if (ui.statusMessage.isNotBlank()) {
-            Text(
-                text = ui.statusMessage,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-            )
-        }
-        NextPassHint(status)
     }
+
+    AdaptiveTwoPane(
+        modifier = modifier.background(MaterialTheme.colorScheme.background),
+        posture = posture,
+        primaryPane = { paneMod ->
+            val scroll = rememberScrollState()
+            Box(paneMod) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scroll)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    ScannerHeader(r2State, onRefresh = onRefresh, onOpenFilter = { onToggleFilterDialog(true) })
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = ui.source == ScannerSource.MOSWIN,
+                            onClick = { onSelectEmsFeed(ui.emsFeed) },
+                            label = { Text("MOSWIN P25", maxLines = 1, softWrap = false) },
+                            modifier = Modifier.adaptiveInteractive(),
+                        )
+                        FilterChip(
+                            selected = ui.source == ScannerSource.AVIATION,
+                            onClick = onSelectAviationTab,
+                            label = { Text("Aviation", maxLines = 1, softWrap = false) },
+                            modifier = Modifier.adaptiveInteractive(),
+                        )
+                    }
+
+                    // Live R2 mode + latch card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val mode = r2State.data?.mode?.uppercase() ?: "CONNECTING"
+                            val latched = r2State.data?.latched == true
+                            Text(
+                                text = "DISCONE R2 · $mode${if (latched) " · LATCHED" else ""}",
+                                color = if (ui.source == ScannerSource.MOSWIN) MoswinGreen else Amber,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Latch mode (skip 30m auto-return)", style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = ui.latchMode,
+                                    onCheckedChange = onSetLatch,
+                                    modifier = Modifier.adaptiveInteractive(),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onPlayPause,
+                                    enabled = controlsEnabled,
+                                    modifier = Modifier.adaptiveInteractive(),
+                                ) {
+                                    Text(if (isPlaying) "Pause" else "Listen", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { onToggleFilterDialog(true) },
+                                    modifier = Modifier.adaptiveInteractive(),
+                                ) {
+                                    Text("TG Filter", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (ui.statusMessage.isNotBlank()) {
+                                Text(ui.statusMessage, color = Amber, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+
+                    // Live feeds / presets for selected mode
+                    if (ui.source == ScannerSource.MOSWIN) {
+                        Text("Live P25 Feeds", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ScannerCatalog.EMS_FEEDS.forEach { feed ->
+                                FilterChip(
+                                    selected = ui.emsFeed.slug == feed.slug,
+                                    onClick = { onSelectEmsFeed(feed) },
+                                    label = { Text(feed.name, maxLines = 1, softWrap = false) },
+                                    enabled = controlsEnabled && !ui.busy,
+                                    modifier = Modifier.adaptiveInteractive(),
+                                )
+                            }
+                        }
+                    } else {
+                        Text("Air-Band Presets (/api/atc-presets)", style = MaterialTheme.typography.titleSmall)
+                        ui.atcPresets.chunked(2).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                row.forEach { preset ->
+                                    val active = ui.activeAtcFreq == preset.freqWithUnit
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .adaptiveInteractive()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (active) Amber.copy(alpha = 0.22f)
+                                                else MaterialTheme.colorScheme.surface,
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (active) Amber else MaterialTheme.colorScheme.outlineVariant,
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .clickable(enabled = controlsEnabled && !ui.busy) {
+                                                onTuneAtcPreset(preset)
+                                            }
+                                            .padding(12.dp),
+                                    ) {
+                                        Column {
+                                            Text(preset.label, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "${preset.freq} ${preset.sub.ifBlank { "AM" }}",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                        ) {
+                            OutlinedTextField(
+                                value = directFreq,
+                                onValueChange = { directFreq = it },
+                                label = { Text("Direct ATC MHz") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = { onTuneAtcDirect(directFreq) }),
+                                modifier = Modifier.weight(1f).onFocusChanged { onTextFocusChanged(it.isFocused) },
+                            )
+                            Button(
+                                onClick = { onTuneAtcDirect(directFreq) },
+                                enabled = controlsEnabled && !ui.busy && directFreq.isNotBlank(),
+                                modifier = Modifier.adaptiveInteractive(),
+                            ) { Text("Tune", maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
+                VerticalScrollIndicator(scroll, Modifier.align(Alignment.CenterEnd))
+            }
+        },
+        secondaryPane = { paneMod ->
+            val scroll = rememberScrollState()
+            Box(paneMod) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scroll)
+                        .padding(20.dp)
+                        .widthIn(max = 680.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("P25 ARCHIVE & TRANSCRIPTS", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                    ) {
+                        OutlinedTextField(
+                            value = ui.searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            label = { Text("Search Whisper transcripts") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .onFocusChanged { onTextFocusChanged(it.isFocused) },
+                        )
+                        IconTooltipButton(
+                            tooltip = "Search archive",
+                            icon = Icons.Filled.Search,
+                            onClick = onSearchSubmit,
+                        )
+                    }
+
+                    val calls = ui.searchResults ?: ui.archiveCalls
+                    if (calls.isEmpty()) {
+                        Text(
+                            text = if (ui.searchResults != null) "No matching calls." else "No recent P25 calls loaded yet.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        calls.forEach { call ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .adaptiveInteractive()
+                                    .clickable(enabled = controlsEnabled) { onPlayArchiveCall(call) },
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(
+                                            text = call.displayLabel,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = "%.1fs".format(call.duration),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        )
+                                    }
+                                    if (!call.transcript.isNullOrBlank()) {
+                                        Text(call.transcript.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalScrollIndicator(scroll, Modifier.align(Alignment.CenterEnd))
+            }
+        },
+    )
 }
 
 @Composable
-private fun ScannerHeader(status: Polled<ScannerStatus>) {
-    val (dot, label) = when {
-        status.error != null -> SignalBad to "OFFLINE"
-        status.data != null -> SignalGood to when (status.data.current?.name) {
-            ScannerCatalog.JOB_MOSWIN -> "MOSWIN"
-            ScannerCatalog.JOB_MONITOR -> "AVIATION"
-            null -> "IDLE"
-            else -> status.data.current?.name?.uppercase().orEmpty()
-        }
-        else -> SignalWarn to "CONNECTING"
+private fun ScannerHeader(
+    r2State: Polled<R2State>,
+    onRefresh: () -> Unit,
+    onOpenFilter: () -> Unit,
+) {
+    val dot = when {
+        r2State.error != null -> SignalBad
+        r2State.data != null -> SignalGood
+        else -> SignalWarn
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f)) {
             Text(
                 text = "RG2 SCANNER",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 4.sp,
-            )
-            Text(
-                text = "EMS · ATC · v${BuildConfig.VERSION_NAME} · ${BuildConfig.GIT_SHA}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 10.sp,
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = label,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-            letterSpacing = 2.sp,
-        )
-    }
-}
-
-@Composable
-private fun SourceTabs(
-    source: ScannerSource,
-    enabled: Boolean,
-    onSelectMoswin: () -> Unit,
-    onSelectAviation: () -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        SourceTab(
-            title = "MOSWIN P25",
-            sub = "EMS · PUBLIC SAFETY",
-            active = source == ScannerSource.MOSWIN,
-            accent = MoswinGreen,
-            enabled = enabled,
-            onClick = onSelectMoswin,
-            modifier = Modifier.weight(1f),
-        )
-        SourceTab(
-            title = "Aviation AM",
-            sub = "ATC · AIR BAND",
-            active = source == ScannerSource.AVIATION,
-            accent = Amber,
-            enabled = enabled,
-            onClick = onSelectAviation,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun SourceTab(
-    title: String,
-    sub: String,
-    active: Boolean,
-    accent: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val border = if (active) accent else Color.Transparent
-    Card(
-        modifier = modifier
-            .clickable(enabled = enabled, onClick = onClick)
-            .border(1.5.dp, border, RoundedCornerShape(12.dp)),
-        colors = CardDefaults.cardColors(
-            containerColor = if (active) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
-        ),
-        shape = RoundedCornerShape(12.dp),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = title,
-                color = if (active) accent else MaterialTheme.colorScheme.onSurface,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = sub,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 10.sp,
-                letterSpacing = 1.sp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ScannerLcd(ui: ScannerUiState, status: Polled<ScannerStatus>) {
-    val moswin = ui.source == ScannerSource.MOSWIN
-    val accent = if (moswin) MoswinGreen else Amber
-    val band = if (moswin) "P25" else "AM"
-    val freq = if (moswin) "769.169" else (ui.aviationFreq?.let(::numericFreq) ?: "---.---")
-
-    val liveJob = status.data?.current?.name
-    val talkgroup = status.data?.current?.activeTalkgroup
-    val callLine = when {
-        moswin && talkgroup != null -> "▶ $talkgroup · talkgroup"
-        moswin -> "MOSWIN control channel · monitoring"
-        ui.aviationLabel != null -> "${ui.aviationLabel} · ${ui.aviationFreq}"
-        else -> "Pick a preset or direct-tune"
-    }
-    val preempted = status.data != null && (
-        (moswin && liveJob != null && liveJob != ScannerCatalog.JOB_MOSWIN) ||
-            (!moswin && ui.activePresetId != null && liveJob != ScannerCatalog.JOB_MONITOR)
-        )
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(band, color = accent, fontSize = 13.sp, fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Spacer(Modifier.weight(1f))
-                Box(Modifier.size(7.dp).clip(CircleShape)
-                    .background(if (preempted) SignalWarn else accent))
-                Spacer(Modifier.width(6.dp))
-                Text("STREAM", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 10.sp, letterSpacing = 1.sp)
-            }
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(freq, color = accent, fontSize = 46.sp, fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(6.dp))
-                Text("MHz", color = accent, fontSize = 14.sp, modifier = Modifier.padding(bottom = 9.dp))
-            }
-            Text(
-                text = if (preempted) "Preempted by ${liveJob?.uppercase()}" else callLine,
-                color = if (preempted) SignalWarn else MaterialTheme.colorScheme.onSurface,
-                fontSize = 15.sp,
-                maxLines = 2,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Text(
+                text = "V2 P25 · ATC · v${BuildConfig.VERSION_NAME}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            )
         }
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+        Spacer(Modifier.width(8.dp))
+        IconTooltipButton(tooltip = "Talkgroup filter", icon = Icons.Filled.FilterList, onClick = onOpenFilter)
+        IconTooltipButton(tooltip = "Refresh scanner", icon = Icons.Filled.Refresh, onClick = onRefresh)
     }
 }
 
 @Composable
-private fun MoswinPanel(
-    ui: ScannerUiState,
-    calls: List<ScannerCall>,
-    enabled: Boolean,
-    onSelectCategory: (MoswinCategory) -> Unit,
-    onPlayCall: (ScannerCall) -> Unit,
+private fun TalkgroupFilterDialog(
+    filter: P25FilterState?,
+    onDismiss: () -> Unit,
+    onSetDefault: (String) -> Unit,
+    onToggleTalkgroup: (Int) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionLabel("CATEGORIES")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScannerCatalog.CATEGORIES.forEach { cat ->
-                Chip(
-                    text = cat.name,
-                    active = ui.category.slug == cat.slug,
-                    accent = MoswinGreen,
-                    enabled = enabled,
-                    onClick = { onSelectCategory(cat) },
-                    modifier = Modifier.weight(1f),
+    DismissibleDialog(onDismiss = onDismiss, title = "Live Talkgroup Filter") {
+        if (filter == null) {
+            Text("Talkgroup filter unavailable.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = filter.default == "play",
+                    onClick = { onSetDefault("play") },
+                    label = { Text("Default: Play", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.adaptiveInteractive(),
+                )
+                FilterChip(
+                    selected = filter.default == "mute",
+                    onClick = { onSetDefault("mute") },
+                    label = { Text("Default: Mute", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.adaptiveInteractive(),
                 )
             }
-        }
-
-        SectionLabel("RECENT CALLS")
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            shape = RoundedCornerShape(14.dp),
-        ) {
-            Column(Modifier.padding(vertical = 4.dp)) {
-                if (calls.isEmpty()) {
-                    Text(
-                        text = "No calls recorded yet.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                } else {
-                    calls.forEach { call -> CallRow(call, enabled, onPlayCall) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                filter.talkgroups.take(20).forEach { tg ->
+                    val effective = filter.tg[tg.tgid.toString()] ?: filter.default
+                    val playing = effective == "play"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .adaptiveInteractive()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onToggleTalkgroup(tg.tgid) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tg.label.ifBlank { "TG ${tg.tgid}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${tg.calls24h} calls / 24h",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            if (playing) "PLAY" else "MUTE",
+                            color = if (playing) MoswinGreen else SignalBad,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CallRow(call: ScannerCall, enabled: Boolean, onPlayCall: (ScannerCall) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) { onPlayCall(call) }
-            .padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = call.ts?.replace('T', ' ')?.drop(5)?.take(11) ?: "",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = call.talkgroup ?: call.tgid ?: "—",
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 14.sp,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        call.radio?.let {
-            Text("← $it", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+        Button(onClick = onDismiss, modifier = Modifier.adaptiveInteractive()) {
+            Text("Done", maxLines = 1, softWrap = false)
         }
     }
 }
 
-@Composable
-private fun AviationPanel(
-    ui: ScannerUiState,
-    enabled: Boolean,
-    onTunePreset: (AviationPreset) -> Unit,
-    onDirectTune: (String, Int) -> Unit,
-    onToggleSquelch: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionLabel("PRESETS — TAP TO TUNE")
-        // 6 presets in a 2-column grid.
-        ScannerCatalog.PRESETS.chunked(2).forEach { rowPresets ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowPresets.forEach { p ->
-                    PresetCard(
-                        preset = p,
-                        active = ui.activePresetId == p.id,
-                        enabled = enabled,
-                        onClick = { onTunePreset(p) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-
-        SectionLabel("DIRECT TUNE")
-        DirectTuneRow(enabled, onDirectTune)
-
-        Chip(
-            text = "Squelch: ${if (ui.squelchOn) "ON" else "OFF"}",
-            active = ui.squelchOn,
-            accent = ScannerBlue,
-            enabled = enabled,
-            onClick = onToggleSquelch,
-        )
-    }
-}
-
-@Composable
-private fun PresetCard(
-    preset: AviationPreset,
-    active: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier
-            .clickable(enabled = enabled, onClick = onClick)
-            .border(1.dp, if (active) Amber else Color.Transparent, RoundedCornerShape(10.dp)),
-        colors = CardDefaults.cardColors(
-            containerColor = if (active) Amber.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
-        ),
-        shape = RoundedCornerShape(10.dp),
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            Text(preset.label, color = if (active) Amber else MaterialTheme.colorScheme.onSurface,
-                fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(preset.desc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-        }
-    }
-}
-
-@Composable
-private fun DirectTuneRow(enabled: Boolean, onDirectTune: (String, Int) -> Unit) {
-    var freq by rememberSaveable { mutableStateOf("") }
-    var gain by rememberSaveable { mutableStateOf("40") }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = freq,
-            onValueChange = { freq = it },
-            label = { Text("Freq (e.g. 127.5M)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            modifier = Modifier.weight(1f),
-        )
-        OutlinedTextField(
-            value = gain,
-            onValueChange = { gain = it.filter(Char::isDigit).take(3) },
-            label = { Text("Gain") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.width(96.dp),
-        )
-        Chip(
-            text = "GO",
-            active = true,
-            accent = Amber,
-            enabled = enabled && freq.isNotBlank(),
-            onClick = { onDirectTune(freq, gain.toIntOrNull() ?: 40) },
-        )
-    }
-}
-
-@Composable
-private fun Chip(
-    text: String,
-    active: Boolean,
-    accent: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (active) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, if (active) accent else Color.Transparent, RoundedCornerShape(9.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (active) accent else MaterialTheme.colorScheme.onSurface,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
-private fun TransportButton(
-    isPlaying: Boolean,
-    isBuffering: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .size(72.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (isBuffering) {
-            CircularProgressIndicator(
-                color = MaterialTheme.colorScheme.onPrimary,
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(28.dp),
-            )
-        } else {
-            Text(
-                text = if (isPlaying) "❚❚" else "▶",
-                color = MaterialTheme.colorScheme.onPrimary,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-    }
-}
-
-@Composable
-private fun NextPassHint(status: Polled<ScannerStatus>) {
-    val pass = status.data?.upcomingPasses?.firstOrNull() ?: return
-    val time = pass.aos?.substringAfter('T')?.take(5)?.let { "$it" + "Z" }
-    Text(
-        text = "Next NOAA pass: ${pass.satellite ?: "—"}${time?.let { " · $it" } ?: ""} (may preempt the scanner)",
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 11.sp,
-    )
-}
-
-@Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Medium,
-        letterSpacing = 2.sp,
-    )
-}
-
-/** Strip a trailing unit suffix (`132.536M` → `132.536`) for the LCD numeral. */
-private fun numericFreq(raw: String): String = raw.takeWhile { it.isDigit() || it == '.' }
-
-private const val CALL_REFRESH_MS = 5_000L
+private const val CALL_REFRESH_MS = 10_000L
