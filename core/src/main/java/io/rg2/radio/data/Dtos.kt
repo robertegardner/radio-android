@@ -233,3 +233,83 @@ data class Status(
     /** e.g. "active". */
     val status: String? = null,
 )
+
+// ---------------------------------------------------------------------------
+// GET /api/stack-state · GET/POST /api/atc-presets · GET/POST /api/fm-mode
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class StackState(
+    val streams: List<StackStream> = emptyList(),
+    val devices: Map<String, StackDevice> = emptyMap(),
+    @SerialName("icecast_ok") val icecastOk: Boolean = false,
+    @SerialName("fm_mode") val fmMode: String? = null,
+)
+
+@Serializable
+data class StackStream(
+    val id: String = "",
+    val band: String = "",
+    val mount: String = "",
+    val device: String = "",
+    val live: Boolean = false,
+    val listeners: Int = 0,
+    val title: String = "",
+    val freq: String? = null,
+    val antenna: String? = null,
+    val multi: Boolean = false,
+)
+
+@Serializable
+data class StackDevice(
+    val role: String = "idle",
+    val busy: Boolean = false,
+    val preemptible: List<String> = emptyList(),
+)
+
+@Serializable
+data class AtcPresetsResponse(
+    val presets: List<AtcPreset> = emptyList(),
+)
+
+@Serializable
+data class AtcPreset(
+    val label: String,
+    val freq: String,
+    val sub: String = "",
+) {
+    /** Frequency formatted for `/api/r2/mode` (e.g. `"125.525M"`). */
+    val freqWithUnit: String
+        get() = if (freq.endsWith("M", ignoreCase = true) || freq.endsWith("k", ignoreCase = true)) {
+            freq
+        } else {
+            "${freq}M"
+        }
+}
+
+@Serializable
+data class FmModeState(
+    val mode: String = "single",
+    val stations: List<FmMultiStation> = emptyList(),
+    @SerialName("fm_multi_active") val fmMultiActive: String? = null,
+    @SerialName("sdr_fm_active") val sdrFmActive: String? = null,
+)
+
+@Serializable
+data class FmMultiStation(
+    val mount: String,
+    val label: String = "",
+    val freq: String = "",
+    val listeners: Int = 0,
+    val title: String = "",
+)
+
+@Serializable
+data class FmModeRequest(val mode: String)
+
+@Serializable
+data class FmModeResponse(
+    val ok: Boolean = false,
+    val mode: String? = null,
+    val error: String? = null,
+)

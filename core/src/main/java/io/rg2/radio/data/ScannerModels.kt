@@ -95,15 +95,105 @@ data class SquelchState(
     @SerialName("active_on_monitor") val activeOnMonitor: Boolean = false,
 )
 
-/** Control POSTs return `{}` on success or `{error: "..."}` on failure. */
+/** Control POSTs return `{}` or status JSON on success, or `{error: "..."}` on failure. */
 @Serializable
-data class ScannerControlResponse(val error: String? = null)
+data class ScannerControlResponse(
+    val error: String? = null,
+    val mode: String? = null,
+    val msg: String? = null,
+)
+
+// ---------------------------------------------------------------------------
+// GET /api/r2/state  +  POST /api/r2/mode  (V2 discone coordinator)
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class R2State(
+    val mode: String = "idle",
+    val unit: String? = null,
+    val latched: Boolean = false,
+    @SerialName("hold_until") val holdUntil: Double? = null,
+    @SerialName("returns_at") val returnsAt: Double? = null,
+)
+
+@Serializable
+data class R2ModeRequest(
+    val mode: String,
+    val freq: String? = null,
+    @SerialName("audio_mode") val audioMode: String = "am",
+    val squelch: Double = 0.0,
+    val latch: Boolean = false,
+    @SerialName("hold_until") val holdUntil: Double = 0.0,
+)
+
+// ---------------------------------------------------------------------------
+// /api/archive/...  (P25 archive + Whisper transcripts + live talkgroup filter)
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class P25ArchiveCallsResponse(
+    val from: Double = 0.0,
+    val to: Double = 0.0,
+    val calls: List<P25ArchiveCall> = emptyList(),
+)
+
+@Serializable
+data class P25ArchiveSearchResponse(
+    val q: String = "",
+    val results: List<P25ArchiveCall> = emptyList(),
+)
+
+@Serializable
+data class P25ArchiveCall(
+    val id: Long,
+    @SerialName("start_ts") val startTs: Double = 0.0,
+    @SerialName("end_ts") val endTs: Double = 0.0,
+    val duration: Double = 0.0,
+    val tgid: Int? = null,
+    val talkgroup: String? = null,
+    val label: String? = null,
+    @SerialName("label_source") val labelSource: String? = null,
+    val radio: String? = null,
+    val path: String? = null,
+    val transcript: String? = null,
+    val partial: Int = 0,
+) {
+    val displayLabel: String
+        get() = label?.takeIf { it.isNotBlank() }
+            ?: talkgroup?.takeIf { it.isNotBlank() }
+            ?: tgid?.let { "TG $it" }
+            ?: "Unknown talkgroup"
+}
+
+@Serializable
+data class P25FilterState(
+    val default: String = "play",
+    val tg: Map<String, String> = emptyMap(),
+    val updated: Double? = null,
+    val talkgroups: List<P25FilterTalkgroup> = emptyList(),
+)
+
+@Serializable
+data class P25FilterTalkgroup(
+    val tgid: Int,
+    val label: String = "",
+    val group: String? = null,
+    @SerialName("last_heard") val lastHeard: Double? = null,
+    @SerialName("calls_24h") val calls24h: Int = 0,
+    val state: String? = null,
+)
+
+@Serializable
+data class P25FilterUpdateRequest(
+    val default: String,
+    val tg: Map<String, String>,
+)
 
 // ---------------------------------------------------------------------------
 // GET /api/calls
 // ---------------------------------------------------------------------------
 
-/** One recorded MOSWIN call. Served back as audio at `<scannerBase>/recordings/ems/<path>`. */
+/** Legacy MOSWIN call payload from `/api/calls`. Prefer [P25ArchiveCall] for V2 archive clips. */
 @Serializable
 data class ScannerCall(
     val ts: String? = null,
@@ -117,17 +207,17 @@ data class ScannerCall(
 )
 
 // ---------------------------------------------------------------------------
-// Static catalogs (mirror the constants embedded in the /listen page JS)
+// Static catalogs (V2 Icecast mounts + fallback presets)
 // ---------------------------------------------------------------------------
 
-/** The two SDR sources the scanner can present. */
+/** The two live voice SDR modes the scanner UI focuses on. */
 enum class ScannerSource { MOSWIN, AVIATION }
 
-/**
- * A MOSWIN sub-stream. Switching category just re-points the player at a
- * different Icecast mount — same SDRTrunk, no backend control call needed.
- */
-data class MoswinCategory(val name: String, val slug: String, val url: String)
+/** A live P25 Icecast feed (`All` = `/ems.mp3`, `Filtered` = `/ems-filtered.mp3`). */
+data class EmsFeed(val name: String, val slug: String, val url: String)
+
+/** Backward-compatible alias for older call sites. */
+typealias MoswinCategory = EmsFeed
 
 /** A confirmed-active Cape Girardeau air-band preset for one-tap aviation tuning. */
 data class AviationPreset(
@@ -139,33 +229,40 @@ data class AviationPreset(
 )
 
 /**
- * Scanner backend constants. The Icecast mounts live on the same host as the
- * radio stream (`icecast.rg2.io`, HTTPS). Kept here (not in the repo's secrets)
- * because they're public read URLs, mirroring how the radio stream URL is a
- * constant in [RadioSettings].
+ * Scanner backend constants aligned with the live consolidated V2 `platform` stack.
  */
 object ScannerCatalog {
     const val JOB_MOSWIN = "ems_scanner"
     const val JOB_MONITOR = "monitor"
 
-    const val MOSWIN_DEFAULT_URL = "https://icecast.rg2.io/ems.mp3"
-    const val MONITOR_URL = "https://icecast.rg2.io/monitor.mp3"
+    const val MOSWIN_ALL_URL = "https://icecast.rg2.io/ems.mp3"
+    const val MOSWIN_FILTERED_URL = "https://icecast.rg2.io/ems-filtered.mp3"
+    const val ATC_URL = "https://icecast.rg2.io/scanner-atc.mp3"
+    const val WX_URL = "https://icecast.rg2.io/wx.mp3"
 
-    /** MOSWIN category sub-streams; [0] = All. */
-    val CATEGORIES: List<MoswinCategory> = listOf(
-        MoswinCategory("All", "all", MOSWIN_DEFAULT_URL),
-        MoswinCategory("Police", "police", "https://icecast.rg2.io/ems-police.mp3"),
-        MoswinCategory("Fire", "fire", "https://icecast.rg2.io/ems-fire.mp3"),
-        MoswinCategory("Interop", "interop", "https://icecast.rg2.io/ems-interop.mp3"),
+    // Legacy constant aliases mapped to live V2 mounts.
+    const val MOSWIN_DEFAULT_URL = MOSWIN_ALL_URL
+    const val MONITOR_URL = ATC_URL
+
+    /** Live V2 P25 Icecast feeds. */
+    val EMS_FEEDS: List<EmsFeed> = listOf(
+        EmsFeed("All P25", "all", MOSWIN_ALL_URL),
+        EmsFeed("Filtered", "filtered", MOSWIN_FILTERED_URL),
     )
 
-    /** Aviation presets — confirmed-active Cape Girardeau air-band channels. */
-    val PRESETS: List<AviationPreset> = listOf(
-        AviationPreset(1, "Memphis Ctr", "132.536M", 40, "132.536 · AM"),
-        AviationPreset(2, "KCGI Tower", "125.525M", 40, "125.525 · AM"),
-        AviationPreset(3, "Approach", "124.710M", 40, "124.710 · AM"),
-        AviationPreset(4, "Center", "135.500M", 40, "135.500 · AM"),
-        AviationPreset(5, "ARTCC", "127.490M", 40, "127.490 · AM"),
-        AviationPreset(6, "ARTCC 2", "128.320M", 40, "128.320 · AM"),
+    val CATEGORIES: List<EmsFeed> = EMS_FEEDS
+
+    /** Fallback aviation presets used when `/api/atc-presets` is unreachable. */
+    val FALLBACK_ATC_PRESETS: List<AtcPreset> = listOf(
+        AtcPreset("Memphis Ctr", "132.536", "AM"),
+        AtcPreset("KCGI Tower", "125.525", "AM"),
+        AtcPreset("Approach", "124.710", "AM"),
+        AtcPreset("Center", "135.500", "AM"),
+        AtcPreset("ARTCC", "127.490", "AM"),
+        AtcPreset("ARTCC 2", "128.320", "AM"),
     )
+
+    val PRESETS: List<AviationPreset> = FALLBACK_ATC_PRESETS.mapIndexed { idx, p ->
+        AviationPreset(idx + 1, p.label, p.freqWithUnit, 40, "${p.freq} · ${p.sub.ifBlank { "AM" }}")
+    }
 }

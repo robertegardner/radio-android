@@ -47,6 +47,50 @@ class RadioApi(
     suspend fun status(): Status =
         getJson("/api/status", Status.serializer())
 
+    /** Live stack snapshot across all Icecast mounts and SDR devices. */
+    suspend fun stackState(): StackState =
+        getJson("/api/stack-state", StackState.serializer())
+
+    /** Server-stored aviation presets. */
+    suspend fun atcPresets(): List<AtcPreset> =
+        getJson("/api/atc-presets", AtcPresetsResponse.serializer()).presets
+
+    /**
+     * Multi-FM mode state (`single` / `multi` / `idle` + live `/fm-*.mp3` stations).
+     * Returns `null` on HTTP 404 so the client works cleanly before PR #101 is deployed.
+     */
+    suspend fun fmMode(): FmModeState? {
+        val url = settings().baseUrl.trimEnd('/') + "/api/fm-mode"
+        val resp = client.newCall(Request.Builder().url(url).get().build()).await()
+        resp.use {
+            if (it.code == 404) return null
+            if (!it.isSuccessful) {
+                throw RadioApiException("GET /api/fm-mode failed: HTTP ${it.code} ${it.message}")
+            }
+            return decode(it.body?.string().orEmpty(), FmModeState.serializer())
+        }
+    }
+
+    /** Switch FM mode (`"single"` or `"multi"`). Returns error envelope on 404 (not deployed). */
+    suspend fun setFmMode(mode: String): FmModeResponse {
+        val bodyJson = json.encodeToString(FmModeRequest.serializer(), FmModeRequest(mode))
+        val url = settings().baseUrl.trimEnd('/') + "/api/fm-mode"
+        val resp = client.newCall(
+            Request.Builder().url(url).post(bodyJson.toRequestBody(JSON_MEDIA_TYPE)).build(),
+        ).await()
+        resp.use {
+            val text = it.body?.string().orEmpty()
+            if (it.code == 403 && text.contains("admin required")) throw AdminRequiredException()
+            if (it.code == 404) {
+                return FmModeResponse(ok = false, error = "Multi-FM API not deployed on backend")
+            }
+            if (it.isSuccessful || it.code == 400) {
+                return decode(text, FmModeResponse.serializer())
+            }
+            throw RadioApiException("POST /api/fm-mode failed: HTTP ${it.code} ${it.message}")
+        }
+    }
+
     /**
      * POST a tune request. Returns the parsed [TuneResponse] for both success
      * (200 `{ok:true}`) and the backend's validation failures (400
