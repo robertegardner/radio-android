@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
+import androidx.core.content.edit
 import io.rg2.radio.MainActivity
 import io.rg2.radio.RadioApp
 import kotlin.concurrent.thread
@@ -17,7 +18,7 @@ class AuthRedirectActivity : Activity() {
         val pending = getSharedPreferences(PENDING_PREFS, MODE_PRIVATE)
         val verifier = pending.getString("pkce_verifier", null)
         val expected = pending.getString("pkce_state", null)
-        pending.edit().clear().apply()
+        pending.edit { clear() }
         val code = data?.getQueryParameter("code")
         if (code == null || verifier == null || data.getQueryParameter("state") != expected) {
             Toast.makeText(this, "Sign-in failed — try again", Toast.LENGTH_LONG).show()

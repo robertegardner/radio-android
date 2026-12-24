@@ -27,7 +27,9 @@
 
     <application
         android:name=".RadioApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/full_backup_content"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -43,7 +45,6 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="@string/app_name"
             android:resizeableActivity="true"
             android:theme="@style/Theme.Radio">
             <intent-filter>
@@ -80,10 +81,13 @@
           intent-filter actions serve Media3 controllers and the legacy
           MediaBrowser clients (Android Auto) respectively.
         -->
+        <!-- Media3 MediaLibraryService/MediaBrowserService must remain exported
+             so Android Auto and SystemUI media controllers can bind to it. -->
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"
-            android:foregroundServiceType="mediaPlayback">
+            android:foregroundServiceType="mediaPlayback"
+            tools:ignore="ExportedService">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="android.media.browse.MediaBrowserService" />

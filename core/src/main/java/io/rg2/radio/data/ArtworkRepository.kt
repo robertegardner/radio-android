@@ -5,7 +5,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
@@ -21,7 +21,10 @@ import java.util.concurrent.ConcurrentHashMap
  * Results (including misses) are cached in-memory by track so repeated polls of
  * the same song don't re-hit the network.
  */
-class ArtworkRepository(private val client: OkHttpClient) {
+class ArtworkRepository(
+    private val client: OkHttpClient,
+    private val searchBaseUrl: String = "https://itunes.apple.com",
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -32,9 +35,7 @@ class ArtworkRepository(private val client: OkHttpClient) {
         val key = "$artist|$title"
         cache[key]?.let { return it.ifEmpty { null } }
 
-        val url = HttpUrl.Builder()
-            .scheme("https")
-            .host("itunes.apple.com")
+        val url = searchBaseUrl.toHttpUrl().newBuilder()
             .addPathSegment("search")
             .addQueryParameter("term", "$artist $title")
             .addQueryParameter("media", "music")

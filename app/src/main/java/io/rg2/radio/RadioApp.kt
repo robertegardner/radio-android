@@ -3,6 +3,7 @@ package io.rg2.radio
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import io.rg2.radio.audio.AudioTapHub
 import io.rg2.radio.audio.DuckStatus
 import io.rg2.radio.audio.StereoLevels
@@ -100,10 +101,10 @@ class AppContainer(
         _duckMode.value = mode
         duckEnabled.value = mode == DuckMode.LOCAL_CLASSIFIER
         settingsStore.setServerDuckEnabled(mode == DuckMode.SERVER_STEREO)
-        prefs.edit()
-            .putString(PREF_DUCK_MODE, mode.name)
-            .putBoolean(PREF_DUCK_ENABLED, mode == DuckMode.LOCAL_CLASSIFIER)
-            .apply()
+        prefs.edit {
+            putString(PREF_DUCK_MODE, mode.name)
+            putBoolean(PREF_DUCK_ENABLED, mode == DuckMode.LOCAL_CLASSIFIER)
+        }
     }
 
     /** Compat toggle for existing local-duck callers. */

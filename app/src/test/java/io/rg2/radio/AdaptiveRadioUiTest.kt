@@ -246,4 +246,74 @@ class AdaptiveRadioUiTest {
         assertEquals(expectedColor, contentColor)
         assertTrue("Content color must not default to black", contentColor != Color.Black)
     }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h900dp")
+    fun scannerScreenRendersAtcPresetsDirectTuneArchiveSearchAndTriggersCallbacks() {
+        var selectedFeed = ""
+        var latchSet: Boolean? = null
+        var tunedAtcFreq = ""
+        var queryChanged = ""
+        var submitted = false
+        var playedCallId = 0L
+        var refreshed = false
+
+        rule.setContent {
+            RadioTheme {
+                ScannerScreen(
+                    ui = ScannerUiState(
+                        source = io.rg2.radio.data.ScannerSource.AVIATION,
+                        emsFeed = io.rg2.radio.data.ScannerCatalog.EMS_FEEDS.last(),
+                        activeAtcFreq = "125.525",
+                        activeAtcLabel = "KCGI Tower",
+                        latchMode = true,
+                        statusMessage = "Switched to Filtered",
+                        searchQuery = "fire",
+                        atcPresets = listOf(
+                            io.rg2.radio.data.AtcPreset("KCGI Tower", "125.525", "AM"),
+                            io.rg2.radio.data.AtcPreset("Memphis Ctr", "132.536", "AM"),
+                        ),
+                        archiveCalls = listOf(
+                            P25ArchiveCall(id = 42L, label = "Cape Fire", transcript = "Structure fire on Main", duration = 5.2),
+                            P25ArchiveCall(id = 43L, tgid = 202, transcript = "Medic responding", duration = 2.8),
+                        ),
+                        filterState = P25FilterState(
+                            default = "play",
+                            tg = mapOf("101" to "mute"),
+                            talkgroups = listOf(P25FilterTalkgroup(101, "Cape PD", calls24h = 8, state = "mute")),
+                        ),
+                    ),
+                    r2State = Polled(R2State(mode = "atc", latched = true)),
+                    isPlaying = true,
+                    controlsEnabled = true,
+                    showFilterDialog = false,
+                    onToggleFilterDialog = {},
+                    onSelectEmsFeed = { selectedFeed = it.slug },
+                    onSelectAviationTab = {},
+                    onTuneAtcPreset = { tunedAtcFreq = it.freq },
+                    onTuneAtcDirect = {},
+                    onSetLatch = { latchSet = it },
+                    onSetFilterDefault = {},
+                    onToggleTalkgroup = {},
+                    onSearchQueryChange = { queryChanged = it },
+                    onSearchSubmit = { submitted = true },
+                    onPlayArchiveCall = { playedCallId = it.id },
+                    onRefresh = { refreshed = true },
+                    onTextFocusChanged = {},
+                    onPlayPause = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("KCGI Tower").performClick()
+        assertEquals("125.525", tunedAtcFreq)
+        rule.onNodeWithText("Cape Fire").performClick()
+        assertEquals(42L, playedCallId)
+        rule.onNodeWithText("Switched to Filtered").assertIsDisplayed()
+        assertEquals("", selectedFeed)
+        assertEquals(null, latchSet)
+        assertEquals("", queryChanged)
+        assertFalse(submitted)
+        assertFalse(refreshed)
+    }
 }

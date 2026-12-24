@@ -43,7 +43,10 @@ data class DuckStatus(
  * music. The signals to fix that (Whisper captions mode, track-ID state) live
  * in `/api/now_playing` and can be fused in later.
  */
-class TalkMusicClassifier(private val onStatus: (DuckState, Float) -> Unit) {
+class TalkMusicClassifier(
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val onStatus: (DuckState, Float) -> Unit,
+) {
 
     private val bass = FloatArray(CAPACITY)
     private val mid = FloatArray(CAPACITY)
@@ -73,7 +76,7 @@ class TalkMusicClassifier(private val onStatus: (DuckState, Float) -> Unit) {
 
     /** Feed one Visualizer FFT capture. Caller's thread; no internal locking. */
     fun onFft(fft: ByteArray) {
-        val now = System.nanoTime() / 1_000_000
+        val now = clockMs()
         if (lastFrameAtMs != 0L) {
             val dt = (now - lastFrameAtMs).coerceIn(10, 250).toFloat()
             framePeriodMs = framePeriodMs * 0.95f + dt * 0.05f
@@ -84,15 +87,10 @@ class TalkMusicClassifier(private val onStatus: (DuckState, Float) -> Unit) {
         var m = 0f
         var h = 0f
         // fft[2k]/fft[2k+1] are the real/imag pairs; ~43 Hz per bin at 44.1 kHz.
-        fun mag(bin: Int): Float {
-            val re = fft[bin * 2].toInt().toFloat()
-            val im = fft[bin * 2 + 1].toInt().toFloat()
-            return sqrt(re * re + im * im)
-        }
         val bins = fft.size / 2
-        for (k in 1..min(4, bins - 1)) b += mag(k)            // ~43–200 Hz
-        for (k in 7..min(78, bins - 1)) m += mag(k)           // ~300–3400 Hz
-        for (k in 93..min(250, bins - 1)) h += mag(k)         // ~4–10.8 kHz
+        for (k in 1..min(4, bins - 1)) b += mag(fft, k)       // ~43–200 Hz
+        for (k in 7..min(78, bins - 1)) m += mag(fft, k)      // ~300–3400 Hz
+        for (k in 93..min(250, bins - 1)) h += mag(fft, k)    // ~4–10.8 kHz
 
         bass[head] = b
         mid[head] = m
@@ -104,6 +102,12 @@ class TalkMusicClassifier(private val onStatus: (DuckState, Float) -> Unit) {
             framesSinceEval = 0
             evaluate(now)
         }
+    }
+
+    private fun mag(fft: ByteArray, bin: Int): Float {
+        val re = fft[bin * 2].toInt().toFloat()
+        val im = fft[bin * 2 + 1].toInt().toFloat()
+        return sqrt(re * re + im * im)
     }
 
     /** Music-likelihood over the most recent [windowFrames] frames. */

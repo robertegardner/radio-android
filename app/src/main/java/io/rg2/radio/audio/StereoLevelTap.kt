@@ -13,7 +13,11 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /** Smoothed per-channel audio levels, 0..1. A mono source reports L == R. */
-data class StereoLevels(val left: Float = 0f, val right: Float = 0f)
+data class StereoLevels(val left: Float = 0f, val right: Float = 0f) {
+    companion object {
+        val ZERO = StereoLevels(0f, 0f)
+    }
+}
 
 /**
  * Per-channel level tap on ExoPlayer's decoded PCM, for the L/R meters.
@@ -31,49 +35,80 @@ data class StereoLevels(val left: Float = 0f, val right: Float = 0f)
 @UnstableApi
 class StereoLevelTap(
     private val out: MutableStateFlow<StereoLevels>,
+    private val clockNs: () -> Long = System::nanoTime,
 ) : TeeAudioProcessor.AudioBufferSink {
 
     private var channelCount = 2
     private var encoding = C.ENCODING_PCM_16BIT
     private var envLeft = 0f
     private var envRight = 0f
+    private var lastPublishNs = 0L
+    private var lastPublishedLeft = -1f
+    private var lastPublishedRight = -1f
 
     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         this.channelCount = channelCount
         this.encoding = encoding
         envLeft = 0f
         envRight = 0f
-        out.value = StereoLevels()
+        lastPublishNs = 0L
+        lastPublishedLeft = 0f
+        lastPublishedRight = 0f
+        out.value = StereoLevels.ZERO
     }
 
     override fun handleBuffer(buffer: ByteBuffer) {
         // The pipeline output is 16-bit PCM on this stream (MP3 decode);
         // anything else just leaves the meters at rest rather than lying.
         if (encoding != C.ENCODING_PCM_16BIT || channelCount < 1) return
-        val samples = buffer.asShortBuffer() // view; doesn't consume the buffer
+        val frameBytes = channelCount * 2
+        val limit = buffer.limit() - frameBytes
+        var pos = buffer.position()
         var peakLeft = 0
         var peakRight = 0
-        val frames = samples.remaining() / channelCount
-        var i = 0
-        repeat(frames) {
-            val l = abs(samples.get(i).toInt())
+        while (pos <= limit) {
+            val l = abs(buffer.getShort(pos).toInt())
             if (l > peakLeft) peakLeft = l
             if (channelCount >= 2) {
-                val r = abs(samples.get(i + 1).toInt())
+                val r = abs(buffer.getShort(pos + 2).toInt())
                 if (r > peakRight) peakRight = r
             }
-            i += channelCount
+            pos += frameBytes
         }
         if (channelCount < 2) peakRight = peakLeft
 
         // Instant attack, ~200 ms decay to 10% at MP3-frame buffer cadence.
         envLeft = max(peakLeft / 32768f, envLeft * DECAY)
         envRight = max(peakRight / 32768f, envRight * DECAY)
+
+        val now = clockNs()
+        if (lastPublishNs != 0L && now - lastPublishNs < MIN_PUBLISH_INTERVAL_NS) return
+        val bothQuiet = envLeft < SILENCE_EPSILON && envRight < SILENCE_EPSILON
+        if (bothQuiet) {
+            if (lastPublishedLeft != 0f || lastPublishedRight != 0f) {
+                lastPublishedLeft = 0f
+                lastPublishedRight = 0f
+                lastPublishNs = now
+                out.value = StereoLevels.ZERO
+            }
+            return
+        }
+        if (abs(envLeft - lastPublishedLeft) < CHANGE_EPSILON &&
+            abs(envRight - lastPublishedRight) < CHANGE_EPSILON
+        ) {
+            return
+        }
+        lastPublishedLeft = envLeft
+        lastPublishedRight = envRight
+        lastPublishNs = now
         out.value = StereoLevels(envLeft, envRight)
     }
 
     private companion object {
         const val DECAY = 0.75f
+        const val MIN_PUBLISH_INTERVAL_NS = 33_000_000L // ~30 Hz UI cadence
+        const val CHANGE_EPSILON = 0.004f
+        const val SILENCE_EPSILON = 0.002f
     }
 }
 

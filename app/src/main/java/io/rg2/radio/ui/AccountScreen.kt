@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import io.rg2.radio.RadioApp
 import io.rg2.radio.auth.AuthRedirectActivity
@@ -137,8 +138,10 @@ fun AccountRoute(
 private fun startSignIn(context: Context, config: io.rg2.radio.auth.AuthConfig) {
     val verifier = Pkce.newVerifier()
     val state = Pkce.newState()
-    context.getSharedPreferences(AuthRedirectActivity.PENDING_PREFS, Context.MODE_PRIVATE).edit()
-        .putString("pkce_verifier", verifier).putString("pkce_state", state).commit()
+    context.getSharedPreferences(AuthRedirectActivity.PENDING_PREFS, Context.MODE_PRIVATE).edit {
+        putString("pkce_verifier", verifier)
+        putString("pkce_state", state)
+    }
     context.startActivity(
         Intent(Intent.ACTION_VIEW, Pkce.authorizeUrl(config, Pkce.challenge(verifier), state).toUri())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

@@ -1,5 +1,6 @@
 package io.rg2.radio.wear.tile
 
+import android.content.Context
 import android.graphics.Color
 import androidx.wear.protolayout.ActionBuilders
 import androidx.wear.protolayout.ColorBuilders.argb
@@ -57,24 +58,25 @@ class RadioWearTileService : TileService() {
                 .build(),
         )
 
-    private fun buildTileLayout(
+    internal fun buildTileLayout(
         deviceParams: DeviceParametersBuilders.DeviceParameters,
         stationTitle: String,
         alertEvent: String?,
+        context: Context = this,
     ): LayoutElementBuilders.LayoutElement {
         val primaryLabel = if (alertEvent != null) "WX: $alertEvent" else stationTitle
         val primaryColor = if (alertEvent != null) ALERT_RED else AMBER
 
         val row1 = LayoutElementBuilders.Row.Builder()
-            .addContent(quickChip("FM", ACTION_PLAY_FM, deviceParams))
+            .addContent(quickChip("FM", ACTION_PLAY_FM, deviceParams, context = context))
             .addContent(LayoutElementBuilders.Spacer.Builder().setWidth(dp(6f)).build())
-            .addContent(quickChip("DUCK", ACTION_PLAY_DUCK, deviceParams))
+            .addContent(quickChip("DUCK", ACTION_PLAY_DUCK, deviceParams, context = context))
             .build()
 
         val row2 = LayoutElementBuilders.Row.Builder()
-            .addContent(quickChip("WX", ACTION_PLAY_WX, deviceParams, isAlert = alertEvent != null))
+            .addContent(quickChip("WX", ACTION_PLAY_WX, deviceParams, isAlert = alertEvent != null, context = context))
             .addContent(LayoutElementBuilders.Spacer.Builder().setWidth(dp(6f)).build())
-            .addContent(quickChip("EMS", ACTION_PLAY_EMS, deviceParams))
+            .addContent(quickChip("EMS", ACTION_PLAY_EMS, deviceParams, context = context))
             .build()
 
         val grid = LayoutElementBuilders.Column.Builder()
@@ -86,7 +88,7 @@ class RadioWearTileService : TileService() {
         return PrimaryLayout.Builder(deviceParams)
             .setResponsiveContentInsetEnabled(true)
             .setPrimaryLabelTextContent(
-                Text.Builder(this, primaryLabel)
+                Text.Builder(context, primaryLabel)
                     .setColor(argb(primaryColor))
                     .setTypography(Typography.TYPOGRAPHY_CAPTION1)
                     .setMaxLines(1)
@@ -101,6 +103,7 @@ class RadioWearTileService : TileService() {
         action: String,
         deviceParams: DeviceParametersBuilders.DeviceParameters,
         isAlert: Boolean = false,
+        context: Context = this,
     ): LayoutElementBuilders.LayoutElement {
         val clickable = ModifiersBuilders.Clickable.Builder()
             .setId(action)
@@ -108,7 +111,7 @@ class RadioWearTileService : TileService() {
                 ActionBuilders.LaunchAction.Builder()
                     .setAndroidActivity(
                         ActionBuilders.AndroidActivity.Builder()
-                            .setPackageName(packageName)
+                            .setPackageName(context.packageName)
                             .setClassName(MainActivity::class.java.name)
                             .addKeyToExtraMapping(
                                 EXTRA_QUICK_ACTION,
@@ -126,7 +129,7 @@ class RadioWearTileService : TileService() {
             ChipColors(argb(SURFACE), argb(AMBER))
         }
 
-        return Chip.Builder(this, clickable, deviceParams)
+        return Chip.Builder(context, clickable, deviceParams)
             .setWidth(dp(74f))
             .setChipColors(colors)
             .setPrimaryLabelContent(label)

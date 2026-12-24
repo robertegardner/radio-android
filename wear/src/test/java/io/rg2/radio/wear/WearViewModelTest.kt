@@ -1,6 +1,7 @@
 package io.rg2.radio.wear
 
 import io.rg2.radio.data.AtcPreset
+import io.rg2.radio.data.Favorites
 import io.rg2.radio.data.InMemoryRadioSettings
 import io.rg2.radio.data.P25ArchiveCall
 import io.rg2.radio.data.RadioApi
@@ -39,6 +40,8 @@ class WearViewModelTest {
     private lateinit var base: String
     private var persistedDuck = false
     private var lastWxEvent: String? = null
+    private var fmModeReturnsMulti = false
+    private var stationsReturnError = false
     private val requests = mutableListOf<String>()
 
     @Before
@@ -46,6 +49,8 @@ class WearViewModelTest {
         Dispatchers.setMain(testDispatcher)
         persistedDuck = false
         lastWxEvent = null
+        fmModeReturnsMulti = false
+        stationsReturnError = false
         requests.clear()
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -53,8 +58,18 @@ class WearViewModelTest {
                 val path = request.path.orEmpty()
                 synchronized(requests) { requests.add("${request.method} $path") }
                 return when {
+                    path == "/api/fm-mode" && request.method == "GET" && fmModeReturnsMulti -> MockResponse().setBody(
+                        """{"mode":"multi","stations":[{"mount":"fm-1007.mp3","label":"KGMO","freq":"100.7"}]}""",
+                    )
+                    path == "/api/fm-mode" && request.method == "POST" -> MockResponse().setBody(
+                        """{"ok":true,"mode":"single"}""",
+                    )
                     path == "/api/fm-mode" -> MockResponse().setResponseCode(404).setBody("not found")
                     path == "/api/now_playing" -> MockResponse().setBody("""{"available":true,"band":"fm","freq":"100.7"}""")
+                    path == "/api/stations" && stationsReturnError -> MockResponse().setResponseCode(500)
+                    path == "/api/stations" -> MockResponse().setBody(
+                        """{"fm":[{"freq_mhz":100.7,"call":"KGMO","city":"Cape","state":"MO"}],"am":[{"freq_khz":1120,"call":"KMOX"}]}""",
+                    )
                     path == "/api/r2/state" -> MockResponse().setBody("""{"mode":"p25","latched":false}""")
                     path == "/api/r2/mode" -> MockResponse().setBody("""{"mode":"p25","msg":"ok"}""")
                     path == "/api/atc-presets" -> MockResponse().setBody("""{"presets":[{"label":"KCGI Tower","freq":"125.525","sub":"AM"}]}""")
@@ -142,7 +157,36 @@ class WearViewModelTest {
     }
 
     @Test
-    fun scannerSectionLoadsV2PresetsCallsFilterAndPlaysFilteredEms() = runTest(testDispatcher) {
+    fun radioFavoritesStationsFmModeToggleAndMultiPlayWork() = runTest(testDispatcher) {
+        fmModeReturnsMulti = true
+        val vm = createVm()
+
+        vm.playFavorite(Favorites.SEED.first())
+        val favCmd = vm.playback.first() as WearPlayback.PlayFavorite
+        assertEquals(Favorites.SEED.first().mediaId, favCmd.favorite.mediaId)
+
+        vm.loadStations()
+        awaitUntil { vm.ui.value.stations.isNotEmpty() }
+        assertEquals(2, vm.ui.value.stations.size)
+
+        vm.selectSection(WearSection.RADIO)
+        awaitUntil { vm.ui.value.fmMode?.mode == "multi" }
+        assertEquals(1, vm.ui.value.fmMode?.stations?.size)
+
+        vm.playMultiStation("fm-1007.mp3", "KGMO")
+        val multiCmd = vm.playback.first() as WearPlayback.PlayStream
+        assertEquals("https://icecast.rg2.io/fm-1007.mp3", multiCmd.url)
+
+        vm.toggleFmMode()
+        awaitUntil { synchronized(requests) { requests.any { it == "POST /api/fm-mode" } } }
+
+        stationsReturnError = true
+        vm.loadStations()
+        awaitUntil { vm.ui.value.message.isNotBlank() }
+    }
+
+    @Test
+    fun scannerSectionLoadsV2PresetsCallsFilterAndPlaysFilteredEmsAndAtc() = runTest(testDispatcher) {
         val vm = createVm()
         vm.selectSection(WearSection.SCANNER)
         awaitUntil {
@@ -156,10 +200,18 @@ class WearViewModelTest {
         assertEquals(1, vm.ui.value.recentCalls.size)
         assertEquals("play", vm.ui.value.filterState?.tg?.get("101"))
 
+        vm.playEmsAll()
+        awaitUntil { vm.ui.value.activeMediaId == WearPlaybackService.SCANNER_PREFIX + "ems:all" }
+        val allCmd = vm.playback.first() as WearPlayback.PlayStream
+        assertEquals("https://icecast.rg2.io/ems.mp3", allCmd.url)
+
         vm.playEmsFiltered()
         awaitUntil { vm.ui.value.activeMediaId == WearPlaybackService.SCANNER_PREFIX + "ems:filtered" }
         val cmd = vm.playback.first() as WearPlayback.PlayStream
         assertEquals("https://icecast.rg2.io/ems-filtered.mp3", cmd.url)
+
+        vm.tuneAtc(AtcPreset("KCGI Tower", "125.525", "AM"), latch = true)
+        awaitUntil { synchronized(requests) { requests.any { it == "POST /api/r2/mode" } } }
 
         vm.toggleTalkgroupFilter(101)
         awaitUntil { vm.ui.value.filterState?.tg?.get("101") == "mute" }
@@ -167,11 +219,25 @@ class WearViewModelTest {
     }
 
     @Test
-    fun archiveClipAndWxQuickActionEmitCorrectUrls() = runTest(testDispatcher) {
+    fun archiveClipAndAllQuickActionsEmitExpectedCommands() = runTest(testDispatcher) {
         val vm = createVm()
         vm.playArchiveClip(P25ArchiveCall(id = 77L, label = "Fire Ops", duration = 3.0))
         val clipCmd = vm.playback.first() as WearPlayback.PlayStream
         assertEquals("$base/api/archive/clip/77", clipCmd.url)
+
+        vm.handleQuickAction(RadioWearTileService.ACTION_PLAY_FM)
+        val fmCmd = vm.playback.first() as WearPlayback.PlayDirect
+        assertEquals(WearPlaybackService.LIVE_ID, fmCmd.mediaId)
+
+        vm.handleQuickAction(RadioWearTileService.ACTION_PLAY_DUCK)
+        val duckCmd = vm.playback.first() as WearPlayback.PlayDirect
+        assertEquals(WearPlaybackService.LIVE_DUCK_ID, duckCmd.mediaId)
+
+        vm.handleQuickAction(RadioWearTileService.ACTION_PLAY_EMS)
+        awaitUntil { vm.ui.value.activeMediaId == WearPlaybackService.SCANNER_PREFIX + "ems:all" }
+        assertEquals(WearSection.SCANNER, vm.ui.value.section)
+        val emsCmd = vm.playback.first() as WearPlayback.PlayStream
+        assertEquals("https://icecast.rg2.io/ems.mp3", emsCmd.url)
 
         vm.handleQuickAction(RadioWearTileService.ACTION_PLAY_WX)
         awaitUntil { lastWxEvent == "Tornado Warning" }
@@ -179,5 +245,7 @@ class WearViewModelTest {
         val wxCmd = vm.playback.first() as WearPlayback.PlayStream
         assertEquals("https://icecast.rg2.io/wx.mp3", wxCmd.url)
         assertEquals("Tornado Warning", lastWxEvent)
+
+        vm.handleQuickAction(null)
     }
 }

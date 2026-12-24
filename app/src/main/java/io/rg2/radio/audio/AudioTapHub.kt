@@ -26,6 +26,8 @@ class AudioTapHub {
     }
 
     private val consumers = LinkedHashSet<Consumer>()
+    @Volatile
+    private var consumerSnapshot: Array<Consumer> = emptyArray()
     private var visualizer: Visualizer? = null
     private var sessionId = 0
 
@@ -42,6 +44,7 @@ class AudioTapHub {
     @Synchronized
     fun acquire(sessionId: Int, consumer: Consumer): Boolean {
         consumers.add(consumer)
+        consumerSnapshot = consumers.toTypedArray()
         if (sessionId != this.sessionId || visualizer == null) rebuild(sessionId)
         return visualizer != null
     }
@@ -49,6 +52,7 @@ class AudioTapHub {
     @Synchronized
     fun release(consumer: Consumer) {
         consumers.remove(consumer)
+        consumerSnapshot = consumers.toTypedArray()
         if (consumers.isEmpty()) teardown()
     }
 
@@ -63,12 +67,14 @@ class AudioTapHub {
                     object : Visualizer.OnDataCaptureListener {
                         override fun onWaveFormDataCapture(v: Visualizer?, w: ByteArray?, rate: Int) {
                             w ?: return
-                            snapshot().forEach { it.onWaveform(w) }
+                            val snap = consumerSnapshot
+                            for (consumer in snap) consumer.onWaveform(w)
                         }
 
                         override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, rate: Int) {
                             fft ?: return
-                            snapshot().forEach { it.onFft(fft) }
+                            val snap = consumerSnapshot
+                            for (consumer in snap) consumer.onFft(fft)
                         }
                     },
                     Visualizer.getMaxCaptureRate(),
@@ -81,9 +87,6 @@ class AudioTapHub {
             Log.w(TAG, "audio tap unavailable on session $newSessionId", it)
         }.getOrNull()
     }
-
-    @Synchronized
-    private fun snapshot(): List<Consumer> = consumers.toList()
 
     private fun teardown() {
         visualizer?.let {
